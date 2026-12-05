@@ -1,0 +1,8 @@
+{
+  "type": "preload-native",
+  "name": "Simple Voice Chat",
+  "author": "you",
+  "version": "0.1.0",
+  "entry": "libvoice_chat_mod.so",
+  "minecraft_versions": []
+}
