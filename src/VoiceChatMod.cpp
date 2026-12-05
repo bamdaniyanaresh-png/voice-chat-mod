@@ -39,8 +39,18 @@ namespace {
 
 constexpr const char *kTag = "VoiceChat";
 constexpr const char *kModuleId = "voice_chat.main";
-constexpr const char *kMuteButtonId = "voice_chat.mute_button";
+constexpr const char *kMicButtonId = "voice_chat.mic_button";
+constexpr const char *kDeafenButtonId = "voice_chat.deafen_button";
+constexpr int kMaxTrackedPeers = 6;
+
+// Button icons (SVG). Replace these strings with your own SVG to change the icons.
+constexpr const char *kMicSvg =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="24" y="8" width="16" height="30" rx="8" fill="#FFFFFF"/><path d="M16 30a16 16 0 0 0 32 0" fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round"/><path d="M32 46v10M24 56h16" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round"/></svg>)svg";
+constexpr const char *kHeadphonesSvg =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><path d="M12 40V32a20 20 0 0 1 40 0v8" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/><rect x="8" y="36" width="12" height="20" rx="5" fill="#FFFFFF"/><rect x="44" y="36" width="12" height="20" rx="5" fill="#FFFFFF"/></svg>)svg";
 constexpr const char *kVolumeKey = "volume";
+constexpr const char *kRoomKey = "room";
+constexpr const char *kPinKey = "pin";
 
 constexpr int kSampleRate = 48000;
 constexpr int kFrame = 960; // 20 ms @ 48 kHz, mono
@@ -123,12 +133,39 @@ public:
     LOGI("Stopped");
   }
 
+  VoiceEngine() {
+    for (auto &v : mPeerVol) v = 1.0f;
+  }
+
+  // Room 0 = not in any room (silent). Room 1..99 + PIN 0..9999 = private group.
+  void setRoom(int room) {
+    mRoomNumber = room;
+    applyRoom();
+  }
+  void setPin(int pin) {
+    mRoomPin = pin;
+    applyRoom();
+  }
+
   void setMuted(bool muted) { mMuted = muted; }
+  void setDeafened(bool deafened) { mDeafened = deafened; }
+  // Player ids are assigned by the server in join order (1, 2, 3...). 0.0 = muted.
+  void setPeerVolume(int id, float volume) {
+    if (id >= 1 && id <= kMaxTrackedPeers) mPeerVol[id - 1] = volume;
+  }
   void setVolume(float volume) { mVolume = volume; }
 
 private:
   std::atomic_bool mRunning{false};
   std::atomic_bool mMuted{false};
+  std::atomic_int mRoomNumber{0};
+  std::atomic_int mRoomPin{0};
+  std::atomic_bool mInRoom{false};
+  std::atomic_bool mRoomDirty{true};
+  std::mutex mRoomMutex;
+  std::string mRoomKey;
+  std::atomic_bool mDeafened{false};
+  std::atomic<float> mPeerVol[kMaxTrackedPeers];
   std::atomic<float> mVolume{1.0f};
   std::atomic_int mSock{-1};
 
@@ -139,6 +176,23 @@ private:
 
   std::mutex mPeersMutex;
   std::unordered_map<uint16_t, Peer> mPeers;
+
+  void applyRoom() {
+    const int room = mRoomNumber;
+    const int pin = mRoomPin;
+    {
+      std::lock_guard lock(mRoomMutex);
+      mRoomKey = "r" + std::to_string(room) + "-" + std::to_string(pin);
+    }
+    mInRoom = room > 0;
+    mRoomDirty = true;
+    // Forget everyone from the old room.
+    std::lock_guard lock(mPeersMutex);
+    for (auto &[id, peer] : mPeers) {
+      if (peer.dec) opus_decoder_destroy(peer.dec);
+    }
+    mPeers.clear();
+  }
 
   static AAudioStream *openStream(aaudio_direction_t dir) {
     AAudioStreamBuilder *b = nullptr;
@@ -209,13 +263,22 @@ private:
 
     while (mRunning) {
       const auto now = std::chrono::steady_clock::now();
-      if (now - lastHello >= std::chrono::seconds(2)) {
-        const unsigned char hello = kPktHello;
-        send(mSock, &hello, 1, 0);
+      if (mInRoom && (mRoomDirty.exchange(false) || now - lastHello >= std::chrono::seconds(2))) {
+        // hello = [0][room key]; the server only relays voice inside the same room
+        std::string key;
+        {
+          std::lock_guard lock(mRoomMutex);
+          key = mRoomKey;
+        }
+        unsigned char hello[1 + 32];
+        hello[0] = kPktHello;
+        const size_t roomLen = std::min<size_t>(key.size(), 32);
+        std::memcpy(hello + 1, key.data(), roomLen);
+        send(mSock, hello, 1 + roomLen, 0);
         lastHello = now;
       }
       const ssize_t n = recv(mSock, buf, sizeof(buf), 0);
-      if (n < 4 || buf[0] != kPktVoice) continue;
+      if (n < 4 || buf[0] != kPktVoice || !mInRoom) continue;
 
       const uint16_t id = static_cast<uint16_t>((buf[1] << 8) | buf[2]);
       int16_t pcm[kFrame];
@@ -256,7 +319,7 @@ private:
         }
         got += r;
       }
-      if (got < kFrame || mMuted || mSock < 0) continue;
+      if (got < kFrame || mMuted || mDeafened || !mInRoom || mSock < 0) continue;
 
       int peak = 0;
       for (int i = 0; i < kFrame; ++i) peak = std::max(peak, std::abs(static_cast<int>(pcm[i])));
@@ -294,7 +357,10 @@ private:
             continue;
           }
           const auto &frame = peer.queue.front();
-          for (int i = 0; i < kFrame; ++i) acc[i] += frame[i];
+          const float pv = (id >= 1 && id <= kMaxTrackedPeers) ? mPeerVol[id - 1].load() : 1.0f;
+          if (!mDeafened && pv > 0.0f) {
+            for (int i = 0; i < kFrame; ++i) acc[i] += static_cast<int32_t>(frame[i] * pv);
+          }
           peer.queue.pop_front();
         }
       }
@@ -331,17 +397,45 @@ public:
             .defaultEnabled(true)
             .onToggle(onModuleToggle)
             .config(kVolumeKey, "Volume", pl::modmenu::ConfigType::SliderInt, "100", "0", "200")
+            .config(kRoomKey, "Room number (0 = off, 1-99)", pl::modmenu::ConfigType::SliderInt, "0", "0", "99")
+            .config(kPinKey, "Room PIN (same PIN as your friends)", pl::modmenu::ConfigType::SliderInt, "0", "0", "9999")
+            .config("vol_1", "Player 1 volume (0 = mute)", pl::modmenu::ConfigType::SliderInt, "100", "0", "200")
+            .config("vol_2", "Player 2 volume (0 = mute)", pl::modmenu::ConfigType::SliderInt, "100", "0", "200")
+            .config("vol_3", "Player 3 volume (0 = mute)", pl::modmenu::ConfigType::SliderInt, "100", "0", "200")
+            .config("vol_4", "Player 4 volume (0 = mute)", pl::modmenu::ConfigType::SliderInt, "100", "0", "200")
+            .config("vol_5", "Player 5 volume (0 = mute)", pl::modmenu::ConfigType::SliderInt, "100", "0", "200")
+            .config("vol_6", "Player 6 volume (0 = mute)", pl::modmenu::ConfigType::SliderInt, "100", "0", "200")
             .onConfigChanged(onConfigChanged)
             .registerModule();
 
-    const bool buttonOk =
+    const bool micOk =
         moduleOk &&
-        pl::modmenu::ButtonBuilder(kMuteButtonId, "Voice Chat Mute")
+        pl::modmenu::ButtonBuilder(kMicButtonId, "Voice Chat Mic Mute")
             .moduleId(kModuleId)
-            .label("Mute")
+            .label("Mic")
             .behavior(pl::modmenu::ButtonBehavior::Toggle)
+            .stylePreset(pl::modmenu::ButtonStylePreset::Accent)
+            .styleColors(0xCC24282CU, 0xFFE04A4AU, 0x99E04A4AU) // red when muted
+            .textColor(0xFFFFFFFFU)
+            .activeTextColor(0xFFFFFFFFU)
+            .svgIcon(kMicSvg)
             .onEvent(onButtonEvent)
             .registerButton();
+
+    const bool deafenOk =
+        moduleOk &&
+        pl::modmenu::ButtonBuilder(kDeafenButtonId, "Voice Chat Deafen")
+            .moduleId(kModuleId)
+            .label("Deaf")
+            .behavior(pl::modmenu::ButtonBehavior::Toggle)
+            .stylePreset(pl::modmenu::ButtonStylePreset::Accent)
+            .styleColors(0xCC24282CU, 0xFFE04A4AU, 0x99E04A4AU) // red when deafened
+            .textColor(0xFFFFFFFFU)
+            .activeTextColor(0xFFFFFFFFU)
+            .svgIcon(kHeadphonesSvg)
+            .onEvent(onButtonEvent)
+            .registerButton();
+    const bool buttonOk = micOk && deafenOk;
 
     if (!moduleOk || !buttonOk) {
       mSelf.getLogger().error("Mod Menu registration failed (module={} button={})",
@@ -368,7 +462,8 @@ private:
   VoiceEngine mEngine;
 
   void unregisterMenu() {
-    pl::modmenu::unregisterButton(kMuteButtonId);
+    pl::modmenu::unregisterButton(kMicButtonId);
+    pl::modmenu::unregisterButton(kDeafenButtonId);
     pl::modmenu::unregisterModule(kModuleId);
   }
 
@@ -383,15 +478,27 @@ private:
 
   static void onConfigChanged(std::string_view moduleId, std::string_view key,
                               std::string_view value) {
-    if (moduleId != kModuleId || key != kVolumeKey) return;
-    const int percent = std::atoi(std::string(value).c_str());
-    instance().mEngine.setVolume(std::clamp(percent, 0, 200) / 100.0f);
+    if (moduleId != kModuleId) return;
+    const int percent = std::clamp(std::atoi(std::string(value).c_str()), 0, 200);
+    if (key == kRoomKey) {
+      instance().mEngine.setRoom(std::clamp(percent, 0, 99));
+    } else if (key == kPinKey) {
+      instance().mEngine.setPin(std::clamp(std::atoi(std::string(value).c_str()), 0, 9999));
+    } else if (key == kVolumeKey) {
+      instance().mEngine.setVolume(percent / 100.0f);
+    } else if (key.size() > 4 && key.substr(0, 4) == "vol_") {
+      const int id = std::atoi(std::string(key.substr(4)).c_str());
+      instance().mEngine.setPeerVolume(id, percent / 100.0f);
+    }
   }
 
   static void onButtonEvent(std::string_view buttonId, pl::modmenu::ButtonEvent event,
                             float value) {
-    if (buttonId == kMuteButtonId && event == pl::modmenu::ButtonEvent::StateChanged) {
+    if (event != pl::modmenu::ButtonEvent::StateChanged) return;
+    if (buttonId == kMicButtonId) {
       instance().mEngine.setMuted(value > 0.5f);
+    } else if (buttonId == kDeafenButtonId) {
+      instance().mEngine.setDeafened(value > 0.5f);
     }
   }
 };
