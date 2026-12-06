@@ -12,6 +12,7 @@
 #include <opus.h>
 
 #include <algorithm>
+#include <cctype>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -58,10 +59,20 @@ constexpr int kMaxQueuedFrames = 10;
 constexpr int kVoiceGatePeak = 400; // simple noise gate (0..32767)
 constexpr int kVoiceHangFrames = 15;
 
-enum : uint8_t { kPktHello = 0, kPktVoice = 1 };
+enum : uint8_t { kPktHello = 0, kPktVoice = 1, kPktDiag = 2 };
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, kTag, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, kTag, __VA_ARGS__)
+
+// Keep only letters, digits and "_" (max 16) so the room key is always valid.
+std::string sanitizePin(std::string_view value) {
+  std::string out;
+  for (const char c : value) {
+    if (std::isalnum(static_cast<unsigned char>(c)) || c == '_') out.push_back(c);
+    if (out.size() >= 16) break;
+  }
+  return out;
+}
 
 struct Peer {
   OpusDecoder *dec = nullptr;
@@ -142,9 +153,19 @@ public:
     mRoomNumber = room;
     applyRoom();
   }
-  void setPin(int pin) {
-    mRoomPin = pin;
+  void setPin(const std::string &pin) {
+    {
+      std::lock_guard lock(mRoomMutex);
+      mRoomPin = pin;
+    }
     applyRoom();
+  }
+
+  // Short status text; the net thread sends it to the server, which prints it in Termux.
+  void note(const std::string &text) {
+    LOGI("%s", text.c_str());
+    std::lock_guard lock(mDiagMutex);
+    if (mDiag.size() < 30) mDiag.push_back(text);
   }
 
   void setMuted(bool muted) { mMuted = muted; }
@@ -159,11 +180,13 @@ private:
   std::atomic_bool mRunning{false};
   std::atomic_bool mMuted{false};
   std::atomic_int mRoomNumber{0};
-  std::atomic_int mRoomPin{0};
+  std::atomic<int64_t> mRoomChangedMs{0};
   std::atomic_bool mInRoom{false};
   std::atomic_bool mRoomDirty{true};
   std::mutex mRoomMutex;
-  std::string mRoomKey;
+  std::string mRoomPin;
+  std::mutex mDiagMutex;
+  std::vector<std::string> mDiag;
   std::atomic_bool mDeafened{false};
   std::atomic<float> mPeerVol[kMaxTrackedPeers];
   std::atomic<float> mVolume{1.0f};
@@ -177,14 +200,20 @@ private:
   std::mutex mPeersMutex;
   std::unordered_map<uint16_t, Peer> mPeers;
 
+  static int64_t nowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+  }
+
+  std::string roomKey() {
+    std::lock_guard lock(mRoomMutex);
+    return "r" + std::to_string(mRoomNumber.load()) + "-" + mRoomPin;
+  }
+
   void applyRoom() {
-    const int room = mRoomNumber;
-    const int pin = mRoomPin;
-    {
-      std::lock_guard lock(mRoomMutex);
-      mRoomKey = "r" + std::to_string(room) + "-" + std::to_string(pin);
-    }
-    mInRoom = room > 0;
+    mInRoom = mRoomNumber > 0;
+    mRoomChangedMs = nowMs();
     mRoomDirty = true;
     // Forget everyone from the old room.
     std::lock_guard lock(mPeersMutex);
@@ -258,24 +287,35 @@ private:
     while (mRunning && !openSocket()) {
       std::this_thread::sleep_for(std::chrono::seconds(3));
     }
+    note(std::string("mod started: mic=") + (mIn ? "ok" : "FAILED") +
+         " speaker=" + (mOut ? "ok" : "FAILED"));
     auto lastHello = std::chrono::steady_clock::time_point{};
     unsigned char buf[1500];
 
     while (mRunning) {
       const auto now = std::chrono::steady_clock::now();
-      if (mInRoom && (mRoomDirty.exchange(false) || now - lastHello >= std::chrono::seconds(2))) {
-        // hello = [0][room key]; the server only relays voice inside the same room
-        std::string key;
-        {
-          std::lock_guard lock(mRoomMutex);
-          key = mRoomKey;
-        }
+      const bool settled = nowMs() - mRoomChangedMs >= 600; // wait while the PIN is being typed
+      if (settled && (mRoomDirty.exchange(false) || now - lastHello >= std::chrono::seconds(2))) {
+        // hello = [0][room key]. Room 0 says hello from "lobby" (no voice there).
+        const std::string key = mInRoom ? roomKey() : std::string("lobby");
         unsigned char hello[1 + 32];
         hello[0] = kPktHello;
         const size_t roomLen = std::min<size_t>(key.size(), 32);
         std::memcpy(hello + 1, key.data(), roomLen);
         send(mSock, hello, 1 + roomLen, 0);
         lastHello = now;
+      }
+      std::vector<std::string> pending;
+      {
+        std::lock_guard lock(mDiagMutex);
+        pending.swap(mDiag);
+      }
+      for (const auto &text : pending) {
+        unsigned char msg[1 + 120];
+        msg[0] = kPktDiag;
+        const size_t len = std::min<size_t>(text.size(), 120);
+        std::memcpy(msg + 1, text.data(), len);
+        send(mSock, msg, 1 + len, 0);
       }
       const ssize_t n = recv(mSock, buf, sizeof(buf), 0);
       if (n < 4 || buf[0] != kPktVoice || !mInRoom) continue;
@@ -319,7 +359,7 @@ private:
         }
         got += r;
       }
-      if (got < kFrame || mMuted || mDeafened || !mInRoom || mSock < 0) continue;
+      if (got < kFrame || mMuted || mDeafened || !mInRoom || mRoomDirty || mSock < 0) continue;
 
       int peak = 0;
       for (int i = 0; i < kFrame; ++i) peak = std::max(peak, std::abs(static_cast<int>(pcm[i])));
@@ -398,7 +438,8 @@ public:
             .onToggle(onModuleToggle)
             .config(kVolumeKey, "Volume", pl::modmenu::ConfigType::SliderInt, "100", "0", "200")
             .config(kRoomKey, "Room number (0 = off, 1-99)", pl::modmenu::ConfigType::SliderInt, "0", "0", "99")
-            .config(kPinKey, "Room PIN (same PIN as your friends)", pl::modmenu::ConfigType::SliderInt, "0", "0", "9999")
+            // Type 6 = text box in the launcher's Mod Menu (opens the keyboard).
+            .config(kPinKey, "Room PIN (type with keyboard)", static_cast<pl::modmenu::ConfigType>(6), "", "", "")
             .config("vol_1", "Player 1 volume (0 = mute)", pl::modmenu::ConfigType::SliderInt, "100", "0", "200")
             .config("vol_2", "Player 2 volume (0 = mute)", pl::modmenu::ConfigType::SliderInt, "100", "0", "200")
             .config("vol_3", "Player 3 volume (0 = mute)", pl::modmenu::ConfigType::SliderInt, "100", "0", "200")
@@ -469,6 +510,7 @@ private:
 
   static void onModuleToggle(std::string_view moduleId, bool enabled) {
     if (moduleId != kModuleId) return;
+    instance().mEngine.note(std::string("module toggle: ") + (enabled ? "ON" : "OFF"));
     if (enabled) {
       instance().mEngine.start();
     } else {
@@ -479,11 +521,12 @@ private:
   static void onConfigChanged(std::string_view moduleId, std::string_view key,
                               std::string_view value) {
     if (moduleId != kModuleId) return;
+    instance().mEngine.note("config " + std::string(key) + "=" + std::string(value));
     const int percent = std::clamp(std::atoi(std::string(value).c_str()), 0, 200);
     if (key == kRoomKey) {
       instance().mEngine.setRoom(std::clamp(percent, 0, 99));
     } else if (key == kPinKey) {
-      instance().mEngine.setPin(std::clamp(std::atoi(std::string(value).c_str()), 0, 9999));
+      instance().mEngine.setPin(sanitizePin(value));
     } else if (key == kVolumeKey) {
       instance().mEngine.setVolume(percent / 100.0f);
     } else if (key.size() > 4 && key.substr(0, 4) == "vol_") {
