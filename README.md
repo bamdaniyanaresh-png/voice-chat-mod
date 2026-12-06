@@ -13,3 +13,11 @@ Mic -> Opus -> UDP relay server -> Opus -> speaker. **Proximity/3D audio nahi ha
 
 Sab players ko same server IP wala build chahiye (IP .so me compile hota hai).
 In-game Mod Menu me "Voice Chat": Volume slider aur "Mute" button.
+
+## License
+
+Released under the [MIT License](LICENSE). Copyright (c) 2026 bamdaniyanaresh-png.
+
+Third-party: [Opus](https://opus-codec.org/) (BSD-3-Clause, linked into the built `.so`), structure based on the
+examples of [LeviLauncher-Android](https://github.com/LiteLDev/LeviLauncher-Android) (Apache-2.0), and
+[preloader-android](https://github.com/LiteLDev/preloader-android) (see its own license).
