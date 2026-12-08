@@ -8,6 +8,9 @@ on:
       server_port:
         description: "Voice server UDP port"
         default: "24454"
+      room:
+        description: "Group room code (letters, numbers, - and _ only)"
+        default: "default"
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -21,9 +24,14 @@ jobs:
         env:
           HOST: ${{ inputs.server_host }}
           PORT: ${{ inputs.server_port }}
-        run: PRELOADER_ROOT="$RUNNER_TEMP/preloader" bash build.sh "$HOST" "$PORT"
+          VC_ROOM: ${{ inputs.room }}
+        run: |
+          if ! [[ "$VC_ROOM" =~ ^[A-Za-z0-9_-]{1,32}$ ]]; then
+            echo "Room code must be 1-32 chars: letters, numbers, - or _"
+            exit 1
+          fi
+          PRELOADER_ROOT="$RUNNER_TEMP/preloader" bash build.sh "$HOST" "$PORT"
       - uses: actions/upload-artifact@v4
         with:
           name: voice-chat-mod
           path: dist/voice-chat-mod.levipack
-          
