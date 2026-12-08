@@ -565,4 +565,79 @@ public:
   }
 
   bool disable() {
-    mEngine
+    mEngine.stop();
+    unregisterMenu();
+    gamebridge::shutdown();
+    return true;
+  }
+
+  bool unload() {
+    mEngine.stop();
+    unregisterMenu();
+    gamebridge::shutdown();
+    return true;
+  }
+
+private:
+  ll::mod::NativeMod &mSelf;
+  VoiceEngine mEngine;
+
+  void unregisterMenu() {
+    pl::modmenu::unregisterButton(kMicButtonId);
+    pl::modmenu::unregisterButton(kDeafenButtonId);
+    pl::modmenu::unregisterModule(kModuleId);
+  }
+
+  static void onBridgeLog(const std::string &text) { instance().mEngine.note(text); }
+
+  static void onModuleToggle(std::string_view moduleId, bool enabled) {
+    if (moduleId != kModuleId) return;
+    instance().mEngine.note(std::string("module toggle: ") + (enabled ? "ON" : "OFF"));
+    if (enabled) {
+      instance().mEngine.start();
+    } else {
+      instance().mEngine.stop();
+    }
+  }
+
+  static void onConfigChanged(std::string_view moduleId, std::string_view key,
+                              std::string_view value) {
+    if (moduleId != kModuleId) return;
+    VoiceEngine &engine = instance().mEngine;
+    engine.note("config " + std::string(key) + "=" + std::string(value));
+
+    if (key == kPinKey) {
+      engine.setPin(sanitizePin(value));
+      return;
+    }
+    const int v = std::atoi(std::string(value).c_str());
+    if (key == kRoomKey) {
+      engine.setRoom(std::clamp(v, 0, 99));
+    } else if (key == kVolumeKey) {
+      engine.setVolume(std::clamp(v, 0, 200) / 100.0f);
+    } else if (key == kTestModeKey) {
+      gamebridge::setTestMode(v != 0);
+    } else if (key == kTestXKey) {
+      gamebridge::setTestX(static_cast<float>(v));
+    } else if (key == kTestZKey) {
+      gamebridge::setTestZ(static_cast<float>(v));
+    } else if (key.size() > 4 && key.substr(0, 4) == "vol_") {
+      const int id = std::atoi(std::string(key.substr(4)).c_str());
+      engine.setPeerVolume(id, std::clamp(v, 0, 200) / 100.0f);
+    }
+  }
+
+  static void onButtonEvent(std::string_view buttonId, pl::modmenu::ButtonEvent event,
+                            float value) {
+    if (event != pl::modmenu::ButtonEvent::StateChanged) return;
+    if (buttonId == kMicButtonId) {
+      instance().mEngine.setMuted(value > 0.5f);
+    } else if (buttonId == kDeafenButtonId) {
+      instance().mEngine.setDeafened(value > 0.5f);
+    }
+  }
+};
+
+} // namespace
+
+PL_REGISTER_MOD(VoiceChatMod, VoiceChatMod::instance())
