@@ -1,18 +1,19 @@
-# Simple Voice Chat (LeviLauncher Android)
+# Proximity Voice Chat (LeviLauncher Android)
 
-Mic -> Opus -> UDP relay server -> Opus -> speaker. **Proximity/3D audio nahi hai** (sab sabko sunte hain).
+Mic -> Opus -> UDP relay server -> Opus -> speaker. The mod reads your position from the game
+(Minecraft 1.26.6X.X, see `docs/GAME_BRIDGE.md`) and the server fades each voice with the distance
+between players (full volume up to 4 blocks, silent at 48 blocks, never across dimensions).
+If the game hook does not work (unsupported version), everyone in the same Room hears each other.
 
 ## Setup
-1. Is folder ko LeviLauncher repo me rakho: `examples/voice-chat-mod/`
-2. `app/src/main/cpp/preloader` me https://github.com/LiteLDev/preloader-android clone karo (zip me khali tha).
-3. Server (PC/VPS par, UDP port open karo):  `python3 server/server.py 24454`
-4. Build (NDK + cmake + ninja + zip, Linux/macOS/WSL):
-   `export ANDROID_NDK_HOME=/path/to/ndk && ./build.sh <SERVER_IP> 24454`
-5. `dist/voice-chat-mod.levipack` ko LeviLauncher me import karo.
-6. Android Settings me LeviLauncher ko **Microphone permission** do.
+1. Put this folder in the LeviLauncher repo as `examples/voice-chat-mod/` (or build it with the GitHub Action).
+2. Server (a PC/VPS/Termux phone with a public UDP address):  `python3 server/server.py 24454 48`
+   (port, range in blocks).
+3. Build with your server address (Actions -> Run workflow) and import `voice-chat-mod.levipack`.
+4. Give LeviLauncher the Microphone permission.
+5. In the Mod Menu -> Voice Chat: choose a Room (1-99) and a PIN (keyboard). Everybody in your group uses the same.
 
-Sab players ko same server IP wala build chahiye (IP .so me compile hota hai).
-In-game Mod Menu me "Voice Chat": Volume slider aur "Mute" button.
+Mod Menu: volume, Room, Room PIN, Mic / Deaf buttons, per-player volume (0 = mute), TEST position settings.
 
 ## License
 
