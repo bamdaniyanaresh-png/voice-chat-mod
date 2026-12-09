@@ -13,28 +13,50 @@
 #include <thread>
 
 // ---------------------------------------------------------------------------------------------
-// Game hooks for Minecraft Bedrock 1.26.6X.X (arm64).
+// Game hooks for Minecraft Bedrock 1.26.7X.X and 1.26.6X.X (arm64), detected automatically.
 //
 // The byte signatures and the memory offsets below are taken from BedrockTools
 // (https://github.com/QYCottage/BedrockTools, MIT License, Copyright (c) 2026 RadiantByte).
-// See THIRD_PARTY_NOTICES.md. When Minecraft updates, copy the new "NormalTick" and
+// See THIRD_PARTY_NOTICES.md. When Minecraft updates, take the new "NormalTick" and
 // "LocalPlayerChangeDimension" signatures (and offsets, if they changed) from BedrockTools'
-// src/sdk/memory/Signatures.cpp and include/bedrocktools/sdk/offsets/*.hpp into this file.
+// src/sdk/memory/Signatures.cpp and include/bedrocktools/sdk/offsets/*.hpp and give them to the
+// GitHub workflow (see docs/GAME_BRIDGE.md).
 // ---------------------------------------------------------------------------------------------
+
+// PRIMARY set = newest supported version (Minecraft 1.26.7X.X). The GitHub workflow can override it (inputs
+// sig_tick, sig_dimension, off_state_vector, off_packet_size) by writing src/GameSignatures.override.hpp, so a
+// newer Minecraft version only needs the new values from BedrockTools, no code change.
+// FALLBACK set = Minecraft 1.26.6X.X (built in below). The version is detected by which
+// "LocalPlayerChangeDimension" signature is found in the game.
+#if __has_include("GameSignatures.override.hpp")
+#include "GameSignatures.override.hpp"
+#endif
+#ifndef VC_SIG_TICK
+#define VC_SIG_TICK "? ? ? FC ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? ? ? D1 54 D0 3B D5 F3 03 00 AA ? ? ? F9 ? ? ? F8 ? ? ? 39"
+#endif
+#ifndef VC_SIG_CHANGE_DIMENSION
+#define VC_SIG_CHANGE_DIMENSION "? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 5A D0 3B D5 F6 03 01 AA F3 03 00 AA ? ? ? F9 ? ? ? F8 ? ? ? ? ? ? ? F9 ? ? ? B9"
+#endif
+#ifndef VC_OFF_STATE_VECTOR
+#define VC_OFF_STATE_VECTOR 0x230 /* Actor -> pointer to a component starting with Vec3 position */
+#endif
+#ifndef VC_OFF_PACKET_SIZE
+#define VC_OFF_PACKET_SIZE 0x30 /* ChangeDimensionPacket payload starts here (int dimensionId) */
+#endif
+// Built-in fallback for Minecraft 1.26.6X.X.
+#define VC_SIG_CHANGE_DIMENSION_66 "? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 5A D0 3B D5 F6 03 01 AA F3 03 00 AA ? ? ? F9 ? ? ? F8 ? ? ? ? ? ? ? B9"
+#define VC_OFF_STATE_VECTOR_66 0x228
 
 namespace gamebridge {
 namespace {
 
-// Signature of the local player's per-tick function (BedrockTools: SignatureId::NormalTick).
-constexpr const char *kSigNormalTick =
-    "? ? ? FC ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 ? ? ? D1 54 D0 3B D5 F3 03 00 AA ? ? ? F9 ? ? ? F8 ? ? ? 39";
-// Signature of LocalPlayer::handle(ChangeDimensionPacket) (BedrockTools: LocalPlayerChangeDimension).
-constexpr const char *kSigChangeDimension =
-    "? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 5A D0 3B D5 F6 03 01 AA F3 03 00 AA ? ? ? F9 ? ? ? F8 ? ? ? ? ? ? ? B9";
-
-// Offsets (BedrockTools offsets/World.hpp and offsets/Network.hpp).
-constexpr size_t kActorStateVectorComponent = 0x228; // Actor -> pointer to a component starting with Vec3 position
-constexpr size_t kPacketSize = 0x30;                 // ChangeDimensionPacket payload starts here (int dimensionId)
+constexpr const char *kSigNormalTick = VC_SIG_TICK;
+constexpr const char *kSigChangeDimension = VC_SIG_CHANGE_DIMENSION;
+constexpr const char *kSigChangeDimension66 = VC_SIG_CHANGE_DIMENSION_66;
+constexpr size_t kOffStateVector = VC_OFF_STATE_VECTOR;
+constexpr size_t kOffStateVector66 = VC_OFF_STATE_VECTOR_66;
+constexpr size_t kPacketSize = VC_OFF_PACKET_SIZE;
+std::atomic<size_t> gStateOffset{VC_OFF_STATE_VECTOR};
 
 using TickFn = void (*)(void *);
 using ChangeDimensionFn = void (*)(void *, void *);
@@ -74,7 +96,7 @@ void tickDetour(void *player) {
   if (gTickOriginal) gTickOriginal(player);
   if (!player) return;
   auto *base = reinterpret_cast<unsigned char *>(player);
-  void *component = *reinterpret_cast<void **>(base + kActorStateVectorComponent);
+  void *component = *reinterpret_cast<void **>(base + gStateOffset.load());
   if (!component) return;
   float v[3];
   std::memcpy(v, component, sizeof(v));
@@ -110,25 +132,38 @@ void installerThread() {
   dlclose(lib);
 
   const uintptr_t tick = pl::memory::resolveSignature(kSigNormalTick, "libminecraftpe.so");
-  const uintptr_t dimension = pl::memory::resolveSignature(kSigChangeDimension, "libminecraftpe.so");
+  uintptr_t dimension = pl::memory::resolveSignature(kSigChangeDimension, "libminecraftpe.so");
+  const char *version = "1.26.7X";
+  size_t offset = kOffStateVector;
+  if (!dimension) { // maybe an older Minecraft (1.26.6X): other signature and other offset
+    dimension = pl::memory::resolveSignature(kSigChangeDimension66, "libminecraftpe.so");
+    version = "1.26.6X";
+    offset = kOffStateVector66;
+  }
   if (!gRunning) return;
 
   std::string status = "game hooks:";
-  if (tick &&
+  if (tick && dimension) {
+    gStateOffset = offset; // the offset depends on the Minecraft version
+    status += std::string(" version=") + version;
+  } else {
+    status += " NO MATCH (unsupported Minecraft version, or the signatures need an update)";
+  }
+  if (tick && dimension &&
       pl::memory::hook(reinterpret_cast<void *>(tick), reinterpret_cast<void *>(&tickDetour),
                        reinterpret_cast<void **>(&gTickOriginal)) == 0) {
     gTickTarget = reinterpret_cast<void *>(tick);
     status += " tick=ok";
-  } else {
-    status += " tick=NOT FOUND (unsupported Minecraft version?)";
+  } else if (tick && dimension) {
+    status += " tick=hook failed";
   }
   if (dimension &&
       pl::memory::hook(reinterpret_cast<void *>(dimension), reinterpret_cast<void *>(&changeDimensionDetour),
                        reinterpret_cast<void **>(&gChangeDimensionOriginal)) == 0) {
     gChangeDimensionTarget = reinterpret_cast<void *>(dimension);
     status += " dimension=ok";
-  } else {
-    status += " dimension=not found";
+  } else if (dimension) {
+    status += " dimension=hook failed";
   }
   log(status);
 }

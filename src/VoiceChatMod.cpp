@@ -70,17 +70,19 @@ constexpr size_t kMaxKeyBytes = 48;
 constexpr const char *kLobby = "lobby";
 
 // Packets: client -> server: [0][room key] hello, [1][opus] voice, [2][text] log, [3][pos] position
-//          server -> client: [1][sender id:2][volume:1][opus]
-enum : uint8_t { kPktHello = 0, kPktVoice = 1, kPktDiag = 2, kPktPos = 3 };
+//          server -> client: [1][sender id:2][volume:1][opus], [4][player id:2][members:1] reply to hello
+enum : uint8_t { kPktHello = 0, kPktVoice = 1, kPktDiag = 2, kPktPos = 3, kPktAck = 4 };
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, kTag, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, kTag, __VA_ARGS__)
 
-// Keep only letters, digits and "_" (max 16) so the room key is always valid.
+// Keep only letters, digits and "_" (max 16), lower case, so "K7m2" and "k7m2" are the same PIN.
 std::string sanitizePin(std::string_view value) {
   std::string out;
   for (const char c : value) {
-    if (std::isalnum(static_cast<unsigned char>(c)) || c == '_') out.push_back(c);
+    if (std::isalnum(static_cast<unsigned char>(c)) || c == '_') {
+      out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
     if (out.size() >= 16) break;
   }
   return out;
@@ -206,6 +208,7 @@ private:
   std::atomic_int mSock{-1};
   std::atomic_int mRoomNumber{0};
   std::atomic_bool mReady{false}; // true when we are in a real room and the server knows it
+  std::atomic<int64_t> mLastAckMs{0}; // last time the server answered our hello
 
   std::mutex mRoomMutex;
   std::string mRoomPin;
@@ -297,7 +300,11 @@ private:
     freeaddrinfo(res);
     timeval tv{0, 50 * 1000};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    mSock = fd;
+    const int old = mSock.exchange(fd);
+    if (old >= 0) { // give other threads a moment to leave send() before the old fd is closed
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      close(old);
+    }
     return true;
   }
 
@@ -328,6 +335,8 @@ private:
          " speaker=" + (mOut ? "ok" : "FAILED"));
 
     std::string pending, announced;
+    int unanswered = 0;
+    bool connectedNoted = false;
     auto pendingSince = std::chrono::steady_clock::now();
     auto lastHello = std::chrono::steady_clock::time_point{};
     auto lastPos = std::chrono::steady_clock::time_point{};
@@ -346,16 +355,32 @@ private:
       if (pending != announced && now - pendingSince >= std::chrono::milliseconds(600)) {
         announced = pending;
         announceNow = true;
+        unanswered = 0;
+        connectedNoted = false;
         clearPeers(); // forget everyone from the old room
         note("room: " + announced);
       }
       mReady = (pending == announced) && !announced.empty() && announced != kLobby;
 
       // 2) Hello (keeps us registered in the room on the server).
-      if (!announced.empty() &&
-          (announceNow || now - lastHello >= std::chrono::seconds(2))) {
+      // Hello every 0.5 s until the server answers, then every 2 s. If the server stays silent
+      // (lost packets, network change, stale tunnel) open a fresh socket and try again.
+      const bool acked = mLastAckMs != 0 && nowMs() - mLastAckMs < 6000;
+      if (acked) unanswered = 0;
+      const auto helloEvery = acked ? std::chrono::milliseconds(2000) : std::chrono::milliseconds(500);
+      if (!announced.empty() && (announceNow || now - lastHello >= helloEvery)) {
         sendHello(announced);
         lastHello = now;
+        if (!acked) ++unanswered;
+      }
+      if (unanswered >= 10) {
+        note("no reply from server, reconnecting");
+        unanswered = 0;
+        connectedNoted = false;
+        mLastAckMs = 0;
+        while (mRunning && !openSocket()) std::this_thread::sleep_for(std::chrono::seconds(2));
+        lastHello = std::chrono::steady_clock::time_point{};
+        continue;
       }
 
       // 3) Our position, 10 times per second (only if the game bridge has one).
@@ -381,6 +406,15 @@ private:
 
       // 5) Incoming voice: [1][id:2][volume:1][opus].
       const ssize_t n = recv(mSock, buf, sizeof(buf), 0);
+      if (n >= 4 && buf[0] == kPktAck) {
+        mLastAckMs = nowMs();
+        if (!connectedNoted) {
+          connectedNoted = true;
+          note("connected: player " + std::to_string((buf[1] << 8) | buf[2]) + ", " +
+               std::to_string(buf[3]) + " in room");
+        }
+        continue;
+      }
       if (n < 5 || buf[0] != kPktVoice || !mReady) continue;
 
       const uint16_t id = static_cast<uint16_t>((buf[1] << 8) | buf[2]);
