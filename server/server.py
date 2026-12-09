@@ -12,7 +12,7 @@ If a position is missing (no game hook), voice is forwarded at full volume insid
                      [1][opus]                voice
                      [2][text]                status text (printed in this console)
                      [3][x f32][y f32][z f32][dimension u8]   position (little endian)
-  server -> client : [1][sender id:2][volume:1][opus]
+  server -> client : [1][sender id:2][volume:1][opus]   and   [4][player id:2][members:1]  (reply to hello)
 """
 import asyncio, math, struct, sys, time
 
@@ -92,6 +92,10 @@ class Relay(asyncio.DatagramProtocol):
         elif kind == 0:
             room = data[1:1 + MAX_KEY].decode("utf-8", "ignore").strip() or "default"
             self.join(addr, room)
+            c = self.clients[addr]
+            members = len(self.rooms.get(c["room"], ()))
+            # ack: [4][player id:2][members in room:1] -> the client knows it is connected
+            self.transport.sendto(b"\x04" + c["id"].to_bytes(2, "big") + bytes([min(members, 255)]), addr)
         elif kind == 3 and len(data) >= 14:
             c = self.clients.get(addr)
             if c:
