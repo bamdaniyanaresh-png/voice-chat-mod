@@ -9,8 +9,20 @@ on:
         description: "Voice server UDP port"
         default: "24454"
       room:
-        description: "Group room code (letters, numbers, - and _ only)"
+        description: "(not used any more, leave as is)"
         default: "default"
+      sig_tick:
+        description: "OPTIONAL new Minecraft version: NormalTick signature from BedrockTools (empty = built-in)"
+        default: ""
+      sig_dimension:
+        description: "OPTIONAL: LocalPlayerChangeDimension signature (empty = built-in)"
+        default: ""
+      off_state_vector:
+        description: "OPTIONAL: Actor mStateVectorComponent offset, like 0x228 (empty = built-in)"
+        default: ""
+      off_packet_size:
+        description: "OPTIONAL: Packet Size offset, like 0x30 (empty = built-in)"
+        default: ""
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -20,17 +32,39 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ninja-build zip
       - name: Get preloader-android
         run: git clone --depth 1 --recurse-submodules https://github.com/LiteLDev/preloader-android "$RUNNER_TEMP/preloader"
+      - name: Optional signature override
+        env:
+          SIG_TICK: ${{ inputs.sig_tick }}
+          SIG_DIM: ${{ inputs.sig_dimension }}
+          OFF_SV: ${{ inputs.off_state_vector }}
+          OFF_PK: ${{ inputs.off_packet_size }}
+        run: |
+          out=src/GameSignatures.override.hpp
+          : > "$out"
+          sig_ok='^([0-9A-Fa-f]{2}|\?\?|\?) ?([0-9A-Fa-f]{2}|\?\?|\?| )*$'
+          off_ok='^0x[0-9A-Fa-f]{1,4}$'
+          if [ -n "$SIG_TICK" ]; then
+            [[ "$SIG_TICK" =~ $sig_ok ]] || { echo "sig_tick has invalid characters"; exit 1; }
+            echo "#define VC_SIG_TICK \"$SIG_TICK\"" >> "$out"
+          fi
+          if [ -n "$SIG_DIM" ]; then
+            [[ "$SIG_DIM" =~ $sig_ok ]] || { echo "sig_dimension has invalid characters"; exit 1; }
+            echo "#define VC_SIG_CHANGE_DIMENSION \"$SIG_DIM\"" >> "$out"
+          fi
+          if [ -n "$OFF_SV" ]; then
+            [[ "$OFF_SV" =~ $off_ok ]] || { echo "off_state_vector must look like 0x228"; exit 1; }
+            echo "#define VC_OFF_STATE_VECTOR $OFF_SV" >> "$out"
+          fi
+          if [ -n "$OFF_PK" ]; then
+            [[ "$OFF_PK" =~ $off_ok ]] || { echo "off_packet_size must look like 0x30"; exit 1; }
+            echo "#define VC_OFF_PACKET_SIZE $OFF_PK" >> "$out"
+          fi
+          echo "--- override header:"; cat "$out"
       - name: Build
         env:
           HOST: ${{ inputs.server_host }}
           PORT: ${{ inputs.server_port }}
-          VC_ROOM: ${{ inputs.room }}
-        run: |
-          if ! [[ "$VC_ROOM" =~ ^[A-Za-z0-9_-]{1,32}$ ]]; then
-            echo "Room code must be 1-32 chars: letters, numbers, - or _"
-            exit 1
-          fi
-          PRELOADER_ROOT="$RUNNER_TEMP/preloader" bash build.sh "$HOST" "$PORT"
+        run: PRELOADER_ROOT="$RUNNER_TEMP/preloader" bash build.sh "$HOST" "$PORT"
       - uses: actions/upload-artifact@v4
         with:
           name: voice-chat-mod
