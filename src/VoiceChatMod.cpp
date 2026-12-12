@@ -568,9 +568,9 @@ private:
       const ssize_t n = recv(mSock, buf, sizeof(buf), 0);
       if (n >= 4 && buf[0] == kPktAck) {
         mLastAckMs = nowMs();
-        // Someone joined or left the room -> ping. (Not for the first ack after joining a room.)
+        // Ping when we connect to the room (first ack) and whenever someone joins or leaves.
         const int members = buf[3];
-        if (lastMembers >= 0 && members != lastMembers) mPingRequest = true;
+        if (lastMembers < 0 || members != lastMembers) mPingRequest = true;
         lastMembers = members;
         if (!connectedNoted) {
           connectedNoted = true;
