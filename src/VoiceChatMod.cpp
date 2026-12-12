@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -365,8 +366,13 @@ private:
   sockaddr_storage mServer{}; // where the relay server is
   socklen_t mServerLen = 0;
 
+  std::atomic_bool mSendErrNoted{false};
   void sendPacket(const void *data, size_t len) {
-    sendto(mSock, data, len, 0, reinterpret_cast<const sockaddr *>(&mServer), mServerLen);
+    const ssize_t r =
+        sendto(mSock, data, len, 0, reinterpret_cast<const sockaddr *>(&mServer), mServerLen);
+    if (r < 0 && !mSendErrNoted.exchange(true)) {
+      note(std::string("send error: ") + std::strerror(errno));
+    }
   }
   std::atomic_int mRoomNumber{0};
   std::atomic_bool mReady{false}; // true when we are in a real room and the server knows it
@@ -500,10 +506,13 @@ private:
     }
     note(std::string("mod started: mic=") + (mIn ? "ok" : "FAILED") +
          " speaker=" + (mOut ? "ok" : "FAILED"));
+    note(std::string("build: ping-v3, server ") + VC_SERVER_HOST + ":" +
+         std::to_string(VC_SERVER_PORT));
 
     std::string pending, announced;
     int unanswered = 0;
     bool connectedNoted = false;
+    bool rxNoted = false, rxErrNoted = false; // diagnostics: first packet / receive error
     int lastMembers = -1; // players in the room at the last ack (-1 = unknown)
     auto pendingSince = std::chrono::steady_clock::now();
     auto lastHello = std::chrono::steady_clock::time_point{};
@@ -525,6 +534,7 @@ private:
         announceNow = true;
         unanswered = 0;
         connectedNoted = false;
+        rxNoted = false;
         lastMembers = -1;
         clearPeers(); // forget everyone from the old room
         note("room: " + announced);
@@ -576,11 +586,21 @@ private:
 
       // 5) Incoming voice: [1][id:2][volume:1][opus].
       const ssize_t n = recvfrom(mSock, buf, sizeof(buf), 0, nullptr, nullptr);
+      if (n > 0 && !rxNoted) {
+        rxNoted = true;
+        note("rx first packet: type " + std::to_string(buf[0]) + ", " + std::to_string(n) + " bytes");
+      }
+      if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR && !rxErrNoted) {
+        rxErrNoted = true;
+        note(std::string("rx error: ") + std::strerror(errno));
+      }
       if (n >= 4 && buf[0] == kPktAck) {
         mLastAckMs = nowMs();
-        // Ping when we connect to the room (first ack) and whenever someone joins or leaves.
+        // Ping only when another player is involved: someone joins or leaves the room, or we join a
+        // room that already has someone in it. Joining an empty room is silent.
         const int members = buf[3];
-        if (lastMembers < 0 || members != lastMembers) {
+        const bool firstAck = lastMembers < 0;
+        if ((firstAck && members > 1) || (!firstAck && members != lastMembers)) {
           mPingRequest = true;
           note("ping: " + std::to_string(members) + " in room");
         }
