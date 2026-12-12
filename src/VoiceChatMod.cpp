@@ -55,11 +55,11 @@ constexpr const char *kTestXKey = "test_x";
 constexpr const char *kTestZKey = "test_z";
 constexpr int kMaxTrackedPeers = 6;
 
-// Button icons (SVG). Replace these strings with your own SVG to change the icons.
+// Button icons (SVG). Vanilla Minecraft style pixel icons.
 constexpr const char *kMicSvg =
-    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="24" y="8" width="16" height="30" rx="8" fill="#FFFFFF"/><path d="M16 30a16 16 0 0 0 32 0" fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round"/><path d="M32 46v10M24 56h16" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round"/></svg>)svg";
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 27 27" shape-rendering="crispEdges" fill="#1E1B1B"><rect x="10" y="0" width="6" height="1"/><rect x="10" y="1" width="6" height="1"/><rect x="8" y="2" width="10" height="1"/><rect x="8" y="3" width="10" height="1"/><rect x="8" y="4" width="10" height="1"/><rect x="8" y="5" width="10" height="1"/><rect x="8" y="6" width="10" height="1"/><rect x="8" y="7" width="10" height="1"/><rect x="8" y="8" width="10" height="1"/><rect x="8" y="9" width="10" height="1"/><rect x="4" y="10" width="3" height="1"/><rect x="8" y="10" width="10" height="1"/><rect x="19" y="10" width="3" height="1"/><rect x="4" y="11" width="3" height="1"/><rect x="8" y="11" width="10" height="1"/><rect x="19" y="11" width="3" height="1"/><rect x="4" y="12" width="3" height="1"/><rect x="8" y="12" width="10" height="1"/><rect x="19" y="12" width="3" height="1"/><rect x="4" y="13" width="3" height="1"/><rect x="8" y="13" width="10" height="1"/><rect x="19" y="13" width="3" height="1"/><rect x="4" y="14" width="3" height="1"/><rect x="10" y="14" width="6" height="1"/><rect x="19" y="14" width="3" height="1"/><rect x="4" y="15" width="3" height="1"/><rect x="10" y="15" width="6" height="1"/><rect x="19" y="15" width="3" height="1"/><rect x="4" y="16" width="6" height="1"/><rect x="16" y="16" width="6" height="1"/><rect x="4" y="17" width="6" height="1"/><rect x="16" y="17" width="6" height="1"/><rect x="6" y="18" width="14" height="1"/><rect x="6" y="19" width="14" height="1"/><rect x="8" y="20" width="10" height="1"/><rect x="8" y="21" width="10" height="1"/><rect x="11" y="22" width="4" height="1"/><rect x="11" y="23" width="4" height="1"/><rect x="7" y="24" width="12" height="1"/><rect x="7" y="25" width="12" height="1"/><rect x="7" y="26" width="12" height="1"/></svg>)svg";
 constexpr const char *kHeadphonesSvg =
-    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><path d="M12 40V32a20 20 0 0 1 40 0v8" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/><rect x="8" y="36" width="12" height="20" rx="5" fill="#FFFFFF"/><rect x="44" y="36" width="12" height="20" rx="5" fill="#FFFFFF"/></svg>)svg";
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" shape-rendering="crispEdges" fill="#1E1B1B"><rect x="3" y="2" width="6" height="1"/><rect x="2" y="3" width="2" height="1"/><rect x="8" y="3" width="2" height="1"/><rect x="2" y="4" width="1" height="1"/><rect x="9" y="4" width="1" height="1"/><rect x="1" y="5" width="2" height="1"/><rect x="9" y="5" width="2" height="1"/><rect x="0" y="6" width="3" height="1"/><rect x="9" y="6" width="3" height="1"/><rect x="0" y="7" width="3" height="1"/><rect x="9" y="7" width="3" height="1"/><rect x="0" y="8" width="3" height="1"/><rect x="9" y="8" width="3" height="1"/><rect x="1" y="9" width="2" height="1"/><rect x="9" y="9" width="2" height="1"/></svg>)svg";
 
 constexpr int kSampleRate = 48000;
 constexpr int kFrame = 960; // 20 ms @ 48 kHz, mono
@@ -568,7 +568,7 @@ public:
             .label("Mic")
             .behavior(pl::modmenu::ButtonBehavior::Toggle)
             .stylePreset(pl::modmenu::ButtonStylePreset::Accent)
-            .styleColors(0xCC24282CU, 0xFFE04A4AU, 0x99E04A4AU) // red when muted
+            .styleColors(0xFF8B8B8BU, 0xFFE04A4AU, 0x99E04A4AU) // red when muted
             .textColor(0xFFFFFFFFU)
             .activeTextColor(0xFFFFFFFFU)
             .svgIcon(kMicSvg)
@@ -582,7 +582,7 @@ public:
             .label("Deaf")
             .behavior(pl::modmenu::ButtonBehavior::Toggle)
             .stylePreset(pl::modmenu::ButtonStylePreset::Accent)
-            .styleColors(0xCC24282CU, 0xFFE04A4AU, 0x99E04A4AU) // red when deafened
+            .styleColors(0xFF8B8B8BU, 0xFFE04A4AU, 0x99E04A4AU) // red when deafened
             .textColor(0xFFFFFFFFU)
             .activeTextColor(0xFFFFFFFFU)
             .svgIcon(kHeadphonesSvg)
