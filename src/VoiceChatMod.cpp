@@ -570,7 +570,10 @@ private:
         mLastAckMs = nowMs();
         // Ping when we connect to the room (first ack) and whenever someone joins or leaves.
         const int members = buf[3];
-        if (lastMembers < 0 || members != lastMembers) mPingRequest = true;
+        if (lastMembers < 0 || members != lastMembers) {
+          mPingRequest = true;
+          note("ping: " + std::to_string(members) + " in room");
+        }
         lastMembers = members;
         if (!connectedNoted) {
           connectedNoted = true;
