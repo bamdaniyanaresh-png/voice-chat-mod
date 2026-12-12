@@ -506,7 +506,7 @@ private:
     }
     note(std::string("mod started: mic=") + (mIn ? "ok" : "FAILED") +
          " speaker=" + (mOut ? "ok" : "FAILED"));
-    note(std::string("build: ping-v3, server ") + VC_SERVER_HOST + ":" +
+    note(std::string("build: ping-v4, server ") + VC_SERVER_HOST + ":" +
          std::to_string(VC_SERVER_PORT));
 
     std::string pending, announced;
