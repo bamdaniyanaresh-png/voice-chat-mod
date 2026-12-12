@@ -362,6 +362,12 @@ private:
   std::atomic<float> mPeerVol[kMaxTrackedPeers];
   std::atomic<float> mVolume{1.0f};
   std::atomic_int mSock{-1};
+  sockaddr_storage mServer{}; // where the relay server is
+  socklen_t mServerLen = 0;
+
+  void sendPacket(const void *data, size_t len) {
+    sendto(mSock, data, len, 0, reinterpret_cast<const sockaddr *>(&mServer), mServerLen);
+  }
   std::atomic_int mRoomNumber{0};
   std::atomic_bool mReady{false}; // true when we are in a real room and the server knows it
   std::atomic<int64_t> mLastAckMs{0}; // last time the server answered our hello
@@ -447,13 +453,17 @@ private:
       LOGE("Cannot resolve %s", VC_SERVER_HOST);
       return false;
     }
+    // Not connect()ed on purpose: a connected UDP socket silently drops replies that come from a
+    // different IP than the one we sent to, which is what tunnels (playit, ngrok...) often do.
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
-    if (fd < 0 || connect(fd, res->ai_addr, res->ai_addrlen) != 0) {
-      LOGE("Socket connect failed");
+    if (fd < 0 || res->ai_addrlen > sizeof(mServer)) {
+      LOGE("Socket create failed");
       if (fd >= 0) close(fd);
       freeaddrinfo(res);
       return false;
     }
+    std::memcpy(&mServer, res->ai_addr, res->ai_addrlen);
+    mServerLen = res->ai_addrlen;
     freeaddrinfo(res);
     timeval tv{0, 50 * 1000};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
@@ -470,7 +480,7 @@ private:
     hello[0] = kPktHello;
     const size_t len = std::min<size_t>(key.size(), kMaxKeyBytes);
     std::memcpy(hello + 1, key.data(), len);
-    send(mSock, hello, 1 + len, 0);
+    sendPacket(hello, 1 + len);
   }
 
   void sendPosition(const gamebridge::PlayerState &p) {
@@ -480,7 +490,7 @@ private:
     std::memcpy(msg + 5, &p.y, 4);
     std::memcpy(msg + 9, &p.z, 4);
     msg[13] = p.dimension;
-    send(mSock, msg, sizeof(msg), 0);
+    sendPacket(msg, sizeof(msg));
   }
 
   // Networking: room handling, position updates, receiving voice.
@@ -561,11 +571,11 @@ private:
         msg[0] = kPktDiag;
         const size_t len = std::min<size_t>(text.size(), 120);
         std::memcpy(msg + 1, text.data(), len);
-        send(mSock, msg, 1 + len, 0);
+        sendPacket(msg, 1 + len);
       }
 
       // 5) Incoming voice: [1][id:2][volume:1][opus].
-      const ssize_t n = recv(mSock, buf, sizeof(buf), 0);
+      const ssize_t n = recvfrom(mSock, buf, sizeof(buf), 0, nullptr, nullptr);
       if (n >= 4 && buf[0] == kPktAck) {
         mLastAckMs = nowMs();
         // Ping when we connect to the room (first ack) and whenever someone joins or leaves.
@@ -640,7 +650,7 @@ private:
       const opus_int32 bytes = opus_encode(mEncoder, pcm, kFrame, out + 1, sizeof(out) - 1);
       if (bytes > 0) {
         out[0] = kPktVoice;
-        send(mSock, out, static_cast<size_t>(bytes) + 1, 0);
+        sendPacket(out, static_cast<size_t>(bytes) + 1);
       }
     }
   }
