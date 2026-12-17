@@ -2,7 +2,7 @@ name: Build levipack
 on:
   workflow_dispatch:
     inputs:
-      server_host:
+      server_host:"oreosmp.net"
         description: "Voice server IP or domain"
         required: true
       server_port:
